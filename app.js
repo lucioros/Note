@@ -366,7 +366,9 @@
         let last = Number(lsGet('spesaflow_last_backup')) || 0;
         let snooze = Number(lsGet('spesaflow_backup_snooze')) || 0;
         let days = Math.floor((now - (last || first)) / DAY);
-        if (days < 30 || now < snooze) { el.style.display = 'none'; return; }
+        // con la sincronizzazione che funziona (riuscita negli ultimi 7 giorni) il promemoria non serve
+        let synced = syncOn() && sync.lastOk && now - sync.lastOk < 7 * DAY;
+        if (synced || days < 30 || now < snooze) { el.style.display = 'none'; return; }
         el.style.display = '';
         el.innerHTML = `<span>💾 ${last ? `Ultimo backup ${days} giorni fa` : 'Non hai ancora fatto un backup'}: i dati sono salvati solo su questo dispositivo.</span>
             <span class="banner-actions">
@@ -1770,6 +1772,7 @@
             sync.lastOk = Date.now();
             saveSync();
             setSyncState('ok');
+            renderBackupBanner();
         } catch (e) {
             if (e && e.status === 404 && !retried) {
                 // l'archivio è stato sostituito da un altro dispositivo: lo cerco
