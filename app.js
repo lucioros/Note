@@ -1,8 +1,8 @@
 'use strict';
     // Se qualcuno incorpora l'app in una sua pagina (per far toccare pulsanti con l'inganno), non si avvia
     if (window.top !== window.self) {
-        document.documentElement.innerHTML = '<body style="font-family:sans-serif;padding:20px">Apri SpesaFlow da <a href="https://lucioros.github.io/Note/" target="_top">lucioros.github.io/Note</a></body>';
-        throw new Error('SpesaFlow: aperta dentro un\'altra pagina');
+        document.documentElement.innerHTML = '<body style="font-family:sans-serif;padding:20px">Apri l\'app da <a href="https://lucioros.github.io/Note/" target="_top">lucioros.github.io/Note</a></body>';
+        throw new Error('App aperta dentro un\'altra pagina');
     }
 
     // ---------- MODELLO DATI ----------
@@ -348,7 +348,7 @@
     function backupData() {
         try {
             let data = { categories, notes, cart, todos, gDeletes, visits, version: '3.2', exportedAt: new Date().toISOString() };
-            downloadFile(JSON.stringify(data, null, 2), 'application/json', `spesaflow_backup_${new Date().toISOString().slice(0, 10)}.json`);
+            downloadFile(JSON.stringify(data, null, 2), 'application/json', `attivita-spesa-visite_backup_${new Date().toISOString().slice(0, 10)}.json`);
             lsSet('spesaflow_last_backup', String(Date.now()));
             renderBackupBanner();
             showToast('✅ Backup creato con successo!', 'success');
@@ -1015,7 +1015,7 @@
         let now = new Date();
         let utc = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}T${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}${pad2(now.getUTCSeconds())}Z`;
         let escIcs = s => String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
-        let lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//SpesaFlow//Cose da fare//IT', 'CALSCALE:GREGORIAN'];
+        let lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Attivita spesa e visite//Calendario//IT', 'CALSCALE:GREGORIAN'];
         for (let t of list) {
             let d = parseDay(t.date);
             lines.push('BEGIN:VEVENT', `UID:spesaflow-${t.id}@spesaflow`, `DTSTAMP:${utc}`, `SUMMARY:${escIcs(t.text)}`);
@@ -1120,7 +1120,7 @@
     document.getElementById('icsBtn').onclick = () => {
         let ics = buildIcs();
         if (!ics) return;
-        downloadFile(ics, 'text/calendar;charset=utf-8', 'spesaflow_cose_da_fare.ics');
+        downloadFile(ics, 'text/calendar;charset=utf-8', 'attivita-calendario.ics');
         showToast('✅ File creato: importalo in Google Calendar', 'success');
     };
 
@@ -1672,7 +1672,7 @@
     }
 
     async function createArchive() {
-        let g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'SpesaFlow - dati cifrati', public: false, files: { [SYNC_FILE]: { content: await encryptPayload() } } }) });
+        let g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'Attività, spesa e visite - dati cifrati', public: false, files: { [SYNC_FILE]: { content: await encryptPayload() } } }) });
         return g.id;
     }
 
@@ -1905,7 +1905,7 @@
     function showSyncChoice(remote) {
         let overlay = openModal(`
             <h3>☁️ Dati già presenti online</h3>
-            <div class="sync-text">Nel tuo account ci sono già dati di SpesaFlow${remote.updatedAt ? ` (ultima modifica: ${esc(fmtMoment(remote.updatedAt))})` : ''}. Quali vuoi tenere?</div>
+            <div class="sync-text">Nel tuo account ci sono già dati dell'app${remote.updatedAt ? ` (ultima modifica: ${esc(fmtMoment(remote.updatedAt))})` : ''}. Quali vuoi tenere?</div>
             <div class="modal-actions"><button class="btn-confirm c-remote" type="button">⬇️ Usa i dati online</button></div>
             <div class="sync-text">I dati di questo dispositivo vengono sostituiti.</div>
             <div class="modal-actions"><button class="btn-delete c-local" type="button">⬆️ Usa i dati di questo dispositivo</button></div>
@@ -2003,7 +2003,7 @@
             <h3>☁️ Sincronizzazione</h3>
             <div class="sync-text">I dati vengono salvati nel tuo account GitHub, cifrati con una parola d'ordine che conosci solo tu, così li ritrovi su tutti i dispositivi. Serve una chiave di accesso, da creare una volta sola:</div>
             <ol class="sync-steps">
-                <li><a href="https://github.com/settings/tokens/new?scopes=gist&amp;description=SpesaFlow" target="_blank" rel="noopener">Apri la pagina di GitHub per creare la chiave</a></li>
+                <li><a href="https://github.com/settings/tokens/new?scopes=gist&amp;description=Attivita%20spesa%20visite" target="_blank" rel="noopener">Apri la pagina di GitHub per creare la chiave</a></li>
                 <li>Scegli la scadenza, premi "Generate token" e copia la chiave</li>
                 <li>Incollala qui sotto, su ogni dispositivo</li>
             </ol>
@@ -2049,9 +2049,9 @@
         let overlay = openModal(`
             <h3>${mode === 'enter' ? '🔒 Parola d\'ordine dei dati' : '🔐 Scegli la parola d\'ordine'}</h3>
             <div class="sync-text">${mode === 'enter'
-                ? 'Nel tuo account c\'è già un archivio cifrato di SpesaFlow. Inserisci la parola d\'ordine che hai scelto sull\'altro dispositivo.'
+                ? 'Nel tuo account c\'è già un archivio cifrato dell\'app. Inserisci la parola d\'ordine che hai scelto sull\'altro dispositivo.'
                 : raw.kind === 'plain'
-                    ? 'Nel tuo account c\'è un archivio di SpesaFlow ancora in chiaro. Scegli una parola d\'ordine: verrà sostituito da uno cifrato e quello vecchio eliminato.'
+                    ? 'Nel tuo account c\'è un archivio dell\'app ancora in chiaro. Scegli una parola d\'ordine: verrà sostituito da uno cifrato e quello vecchio eliminato.'
                     : 'Scegli la parola d\'ordine con cui cifrare i dati prima che partano dal telefono.'}</div>
             ${passFieldsHtml(mode)}
             ${mode === 'setup' ? PASS_WARNING : ''}
@@ -2152,7 +2152,7 @@
     function eventBody(t) {
         let b = {
             summary: (t.done ? '✅ ' : '') + t.text,
-            description: 'Attività di SpesaFlow',
+            description: 'Dall\'app Attività, spesa e visite',
             status: 'confirmed',
             location: t.place || '',
             extendedProperties: { private: { spesaflowApp: '1', spesaflowId: String(t.id) } },
@@ -2842,7 +2842,7 @@
         let snooze = Number(lsGet('spesaflow_install_snooze')) || 0;
         if (!can || Date.now() < snooze) { banner.style.display = 'none'; return; }
         banner.style.display = '';
-        banner.innerHTML = `<span>📲 <b>Installa SpesaFlow</b> su questo dispositivo: si apre dalla schermata Home come un'app, anche senza connessione.</span>
+        banner.innerHTML = `<span>📲 <b>Installa l'app</b> su questo dispositivo: si apre dalla schermata Home come un'app, anche senza connessione.</span>
             <span class="banner-actions">
                 <button type="button" class="primary" data-inst="go">Installa</button>
                 <button type="button" data-inst="later">Non ora</button>
@@ -2856,7 +2856,7 @@
                 <li>Tocca il pulsante <b>Condividi</b> (il quadrato con la freccia ⬆️), in basso o in alto</li>
                 <li>Scorri e scegli <b>Aggiungi alla schermata Home</b>, poi <b>Aggiungi</b></li>
             </ol>
-            <div class="sync-text">L'icona di SpesaFlow comparirà sulla schermata Home e l'app si aprirà a schermo intero.</div>
+            <div class="sync-text">L'icona dell'app comparirà sulla schermata Home e l'app si aprirà a schermo intero.</div>
             <div class="modal-actions"><button class="btn-confirm" type="button">Ho capito</button></div>`);
         o.querySelector('.btn-confirm').onclick = () => o.remove();
     }
@@ -2884,10 +2884,10 @@
         let k = browserKind();
         let steps = {
             'chrome': `<li>Nella barra degli indirizzi, a destra, clicca l'icona <b>Installa</b> (un piccolo schermo con una freccia ⬇️)</li>
-                <li>Se non la vedi: menu <b>⋮</b> in alto a destra → <b>Trasmetti, salva e condividi</b> → <b>Installa SpesaFlow…</b> (o "Installa pagina come app…")</li>
+                <li>Se non la vedi: menu <b>⋮</b> in alto a destra → <b>Trasmetti, salva e condividi</b> → <b>Installa Attività, spesa e visite…</b> (o "Installa pagina come app…")</li>
                 <li>Conferma con <b>Installa</b></li>`,
             'edge': `<li>Nella barra degli indirizzi clicca l'icona <b>App disponibile</b> (quadratini con il +)</li>
-                <li>Se non la vedi: menu <b>⋯</b> → <b>App</b> → <b>Installa SpesaFlow</b></li>
+                <li>Se non la vedi: menu <b>⋯</b> → <b>App</b> → <b>Installa Attività, spesa e visite</b></li>
                 <li>Conferma con <b>Installa</b></li>`,
             'chrome-android': `<li>Tocca il menu <b>⋮</b> in alto a destra</li>
                 <li>Scegli <b>Installa app</b> (o <b>Aggiungi a schermata Home</b> → <b>Installa</b>)</li>`,
@@ -2897,7 +2897,7 @@
                 <li>Scegli <b>Installa</b> (o <b>Aggiungi alla schermata principale</b>)</li>`
         }[k] || '';
         let where = (k === 'chrome' || k === 'edge') ? 'nel menu Start e sulla barra delle applicazioni' : 'sulla schermata Home';
-        let o = openModal(`<h3>📲 Installa SpesaFlow</h3>
+        let o = openModal(`<h3>📲 Installa l'app</h3>
             <ol class="sync-steps">${steps}</ol>
             <div class="sync-text">L'app comparirà ${where} e si aprirà in una finestra sua, anche senza connessione. Se è già installata, la trovi lì.</div>
             <div class="modal-actions"><button class="btn-confirm" type="button">Ho capito</button></div>`);
@@ -2912,7 +2912,7 @@
     window.addEventListener('appinstalled', () => {
         installPrompt = null;
         renderInstall();
-        showToast('✅ SpesaFlow installata: la trovi sulla schermata Home', 'success');
+        showToast('✅ App installata: la trovi sulla schermata Home', 'success');
     });
     document.getElementById('installBtn').onclick = startInstall;
     document.getElementById('installBanner').onclick = (e) => {
