@@ -2817,11 +2817,27 @@
         return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     }
 
+    // Quale browser è: serve per spiegare dove si trova il comando "Installa"
+    function browserKind() {
+        let ua = navigator.userAgent;
+        if (isIOS()) return 'ios';
+        if (/Android/i.test(ua)) {
+            if (/SamsungBrowser/i.test(ua)) return 'samsung';
+            if (/Firefox/i.test(ua)) return 'firefox-android';
+            if (/Chrome/i.test(ua)) return 'chrome-android';
+            return '';
+        }
+        if (/Edg\//.test(ua)) return 'edge';
+        if (/OPR\//.test(ua)) return '';
+        if (/Chrome\//.test(ua)) return 'chrome';
+        return '';   // per esempio Firefox su computer, che non installa app web
+    }
+
     function renderInstall() {
         let btn = document.getElementById('installBtn');
         let banner = document.getElementById('installBanner');
         if (isInstalled()) { btn.style.display = 'none'; banner.style.display = 'none'; return; }
-        let can = !!installPrompt || isIOS();
+        let can = !!installPrompt || !!browserKind();
         btn.style.display = can ? '' : 'none';
         let snooze = Number(lsGet('spesaflow_install_snooze')) || 0;
         if (!can || Date.now() < snooze) { banner.style.display = 'none'; return; }
@@ -2857,7 +2873,35 @@
             renderInstall();
         } else if (isIOS()) {
             showIOSInstall();
+        } else {
+            showBrowserInstall();
         }
+    }
+
+    // Quando il browser non ha ancora preparato la sua finestra di installazione:
+    // spieghiamo dove si trova il comando nel menu
+    function showBrowserInstall() {
+        let k = browserKind();
+        let steps = {
+            'chrome': `<li>Nella barra degli indirizzi, a destra, clicca l'icona <b>Installa</b> (un piccolo schermo con una freccia ⬇️)</li>
+                <li>Se non la vedi: menu <b>⋮</b> in alto a destra → <b>Trasmetti, salva e condividi</b> → <b>Installa SpesaFlow…</b> (o "Installa pagina come app…")</li>
+                <li>Conferma con <b>Installa</b></li>`,
+            'edge': `<li>Nella barra degli indirizzi clicca l'icona <b>App disponibile</b> (quadratini con il +)</li>
+                <li>Se non la vedi: menu <b>⋯</b> → <b>App</b> → <b>Installa SpesaFlow</b></li>
+                <li>Conferma con <b>Installa</b></li>`,
+            'chrome-android': `<li>Tocca il menu <b>⋮</b> in alto a destra</li>
+                <li>Scegli <b>Installa app</b> (o <b>Aggiungi a schermata Home</b> → <b>Installa</b>)</li>`,
+            'samsung': `<li>Tocca il menu <b>≡</b> in basso a destra</li>
+                <li>Scegli <b>Aggiungi pagina a</b> → <b>Schermata Home</b></li>`,
+            'firefox-android': `<li>Tocca il menu <b>⋮</b></li>
+                <li>Scegli <b>Installa</b> (o <b>Aggiungi alla schermata principale</b>)</li>`
+        }[k] || '';
+        let where = (k === 'chrome' || k === 'edge') ? 'nel menu Start e sulla barra delle applicazioni' : 'sulla schermata Home';
+        let o = openModal(`<h3>📲 Installa SpesaFlow</h3>
+            <ol class="sync-steps">${steps}</ol>
+            <div class="sync-text">L'app comparirà ${where} e si aprirà in una finestra sua, anche senza connessione. Se è già installata, la trovi lì.</div>
+            <div class="modal-actions"><button class="btn-confirm" type="button">Ho capito</button></div>`);
+        o.querySelector('.btn-confirm').onclick = () => o.remove();
     }
 
     window.addEventListener('beforeinstallprompt', (e) => {
