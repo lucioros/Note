@@ -2801,6 +2801,86 @@
             </div>`;
     }
 
+    // ---------- INSTALLAZIONE SUL DISPOSITIVO ----------
+    // Android, computer (Chrome, Edge, Samsung Internet): pulsante "Installa" con la finestra del browser.
+    // iPhone/iPad: il browser non lo permette dall'app, quindi spieghiamo i due tocchi da fare.
+    let installPrompt = null;
+
+    function isInstalled() {
+        return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+    }
+
+    function isIOS() {
+        return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    }
+
+    function renderInstall() {
+        let btn = document.getElementById('installBtn');
+        let banner = document.getElementById('installBanner');
+        if (isInstalled()) { btn.style.display = 'none'; banner.style.display = 'none'; return; }
+        let can = !!installPrompt || isIOS();
+        btn.style.display = can ? '' : 'none';
+        let snooze = Number(lsGet('spesaflow_install_snooze')) || 0;
+        if (!can || Date.now() < snooze) { banner.style.display = 'none'; return; }
+        banner.style.display = '';
+        banner.innerHTML = `<span>📲 <b>Installa SpesaFlow</b> su questo dispositivo: si apre dalla schermata Home come un'app, anche senza connessione.</span>
+            <span class="banner-actions">
+                <button type="button" class="primary" data-inst="go">Installa</button>
+                <button type="button" data-inst="later">Non ora</button>
+            </span>`;
+    }
+
+    function showIOSInstall() {
+        let o = openModal(`<h3>📲 Installa su iPhone o iPad</h3>
+            <ol class="sync-steps">
+                <li>Apri questa pagina con <b>Safari</b></li>
+                <li>Tocca il pulsante <b>Condividi</b> (il quadrato con la freccia ⬆️), in basso o in alto</li>
+                <li>Scorri e scegli <b>Aggiungi alla schermata Home</b>, poi <b>Aggiungi</b></li>
+            </ol>
+            <div class="sync-text">L'icona di SpesaFlow comparirà sulla schermata Home e l'app si aprirà a schermo intero.</div>
+            <div class="modal-actions"><button class="btn-confirm" type="button">Ho capito</button></div>`);
+        o.querySelector('.btn-confirm').onclick = () => o.remove();
+    }
+
+    async function startInstall() {
+        if (installPrompt) {
+            let p = installPrompt;
+            installPrompt = null;
+            p.prompt();
+            try {
+                let choice = await p.userChoice;
+                if (choice && choice.outcome === 'dismissed') lsSet('spesaflow_install_snooze', String(Date.now() + 14 * DAY));
+            } catch (e) { /* niente */ }
+            renderInstall();
+        } else if (isIOS()) {
+            showIOSInstall();
+        }
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();   // la proposta la mostra l'app, con il suo pulsante
+        installPrompt = e;
+        renderInstall();
+    });
+    window.addEventListener('appinstalled', () => {
+        installPrompt = null;
+        renderInstall();
+        showToast('✅ SpesaFlow installata: la trovi sulla schermata Home', 'success');
+    });
+    document.getElementById('installBtn').onclick = startInstall;
+    document.getElementById('installBanner').onclick = (e) => {
+        let b = e.target.closest('[data-inst]');
+        if (!b) return;
+        if (b.dataset.inst === 'go') startInstall();
+        else { lsSet('spesaflow_install_snooze', String(Date.now() + 14 * DAY)); renderInstall(); }
+    };
+
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => { /* l'app funziona comunque online */ });
+        });
+    }
+
     // ---------- SCHEDE ----------
     function setTab(tab) {
         if (tab === 'todo') tab = 'cal';
@@ -2877,6 +2957,7 @@
         window.addEventListener('online', () => syncNow());
         setTab(lsGet('spesaflow_tab'));
         renderBackupBanner();
+        renderInstall();
         renderNotifyBtn();
         renderGcalBtn();
         gcalReconcile();
