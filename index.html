@@ -882,6 +882,10 @@
             text-align: left;
         }
         .banner-backup { background: #fef7e0; color: #7a4f01; }
+        .banner-install { background: #e8f0fe; color: #174ea6; }
+        .banner-install .banner-actions button { color: #1a73e8; }
+        .banner-install .banner-actions button.primary { background: #1a73e8; color: white; }
+        .btn-install { background: #1a73e8; color: white; font-weight: 600; }
         .banner-actions { display: flex; gap: 4px; flex-shrink: 0; }
         .banner-actions button {
             border: none;
@@ -1434,12 +1438,14 @@
         <div class="logo"><span>🛒</span><h1>SpesaFlow</h1></div>
         <div class="header-actions">
             <button class="btn-header btn-sync" id="syncBtn" type="button">☁️ Sync</button>
+            <button class="btn-header btn-install" id="installBtn" type="button" style="display:none;">📲 Installa</button>
             <button class="btn-header btn-backup" id="backupBtn">💾 Backup</button>
             <button class="btn-header btn-restore" id="restoreBtn">📂 Ripristina</button>
             <button class="btn-header btn-reset" id="resetBtn">⟳ Reset</button>
         </div>
     </div>
 
+    <div id="installBanner" class="banner banner-install" style="display:none;"></div>
     <div id="backupBanner" class="banner banner-backup" style="display:none;"></div>
 
     <!-- SCHEDE -->
@@ -1496,6 +1502,6 @@
 
 <input type="file" id="fileInput" accept=".json,application/json">
 
-<script src="app.js?v=2026-12-16-cifrata"></script>
+<script src="app.js?v=2026-12-16-installa"></script>
 </body>
 </html>
