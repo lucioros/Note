@@ -1517,7 +1517,15 @@
         if (due.length || dayChanged) renderTodos();
     }
 
-    // ---------- SINCRONIZZAZIONE TRA DISPOSITIVI (archivio privato "Gist" su GitHub) ----------
+    // ---------- SINCRONIZZAZIONE TRA DISPOSITIVI (archivio "Gist" su GitHub, cifrato) ----------
+    // I dati partono dal telefono già cifrati (AES-GCM a 256 bit). La chiave nasce dalla parola d'ordine
+    // (PBKDF2-SHA256) e resta solo sui dispositivi: su GitHub c'è solo testo illeggibile.
+    const KDF_ITER = 600000;
+    let syncKey = null;            // chiave di cifratura (CryptoKey)
+    let syncKeyInfo = null;        // { salt, iter } con cui è stata ricavata
+    let lockMode = '';             // 'enter' = serve la parola d'ordine, 'setup' = va scelta
+    let lockShown = false;
+
     function syncOn() {
         return !!(sync.token && sync.gistId);
     }
@@ -1525,7 +1533,7 @@
     function loadSync() {
         try {
             let s = JSON.parse(lsGet('spesaflow_sync') || '{}') || {};
-            sync = { token: s.token || '', gistId: s.gistId || '', base: Number(s.base) || 0, dirty: !!s.dirty, lastOk: Number(s.lastOk) || 0 };
+            sync = { token: s.token || '', gistId: s.gistId || '', base: Number(s.base) || 0, dirty: !!s.dirty, lastOk: Number(s.lastOk) || 0, needsMigration: !!s.needsMigration, rekey: !!s.rekey };
         } catch (e) { /* resta scollegata */ }
     }
 
@@ -1540,7 +1548,8 @@
     function syncStatusText() {
         if (syncState === 'busy') return '⏳ Sincronizzazione in corso…';
         if (syncState === 'error') return '⚠️ ' + syncError;
-        if (syncState === 'ok') return '✅ Sincronizzata' + (sync.lastOk ? ` (ultimo controllo: ${fmtMoment(sync.lastOk)})` : '');
+        if (syncState === 'locked') return '🔒 In pausa: ' + (syncError || 'serve la parola d\'ordine dei dati');
+        if (syncState === 'ok') return '✅ Sincronizzata e cifrata' + (sync.lastOk ? ` (ultimo controllo: ${fmtMoment(sync.lastOk)})` : '');
         return 'Non attiva';
     }
 
@@ -1548,14 +1557,15 @@
         syncState = state;
         syncError = msg || '';
         let btn = document.getElementById('syncBtn');
-        btn.textContent = ({ off: '☁️', busy: '⏳', ok: '✅', error: '⚠️' }[state] || '☁️') + ' Sync';
+        btn.textContent = ({ off: '☁️', busy: '⏳', ok: '✅', error: '⚠️', locked: '🔒' }[state] || '☁️') + ' Sync';
         let line = document.getElementById('syncStatusLine');
         if (line) line.textContent = syncStatusText();
     }
 
     function syncErrorText(e) {
-        if (e && (e.status === 401 || e.status === 403)) return 'La chiave non è valida o è scaduta';
+        if (e && (e.status === 401 || e.status === 403)) return 'La chiave di GitHub non è valida o è scaduta';
         if (e && e.status === 404) return 'Archivio online non trovato';
+        if (e && e.code === 'crypto') return 'Questo browser non permette la cifratura: aggiornalo o usa Chrome';
         return 'Nessuna connessione: riprovo appena possibile';
     }
 
@@ -1565,24 +1575,121 @@
         if (opts.body) headers['Content-Type'] = 'application/json';
         let r = await fetch('https://api.github.com' + path, { method: opts.method || 'GET', body: opts.body, headers, cache: 'no-store' });
         if (!r.ok) { let e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
-        return r.json();
+        return r.status === 204 ? null : r.json();
     }
 
-    async function readRemote() {
-        let g = await gh('/gists/' + sync.gistId);
-        let f = g.files && g.files[SYNC_FILE];
-        if (!f) return null;
-        let text = f.content;
-        if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
+    // --- cifratura ---
+    function toB64(buf) {
+        let a = new Uint8Array(buf), s = '';
+        for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
+        return btoa(s);
+    }
+
+    function fromB64(str) {
+        let s = atob(str), a = new Uint8Array(s.length);
+        for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+        return a;
+    }
+
+    function cryptoOk() {
+        return !!(window.crypto && crypto.subtle && crypto.getRandomValues);
+    }
+
+    async function deriveKey(pass, saltB64, iter) {
+        if (!cryptoOk()) { let e = new Error('crypto'); e.code = 'crypto'; throw e; }
+        let base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+        return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: fromB64(saltB64), iterations: iter, hash: 'SHA-256' },
+            base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    }
+
+    async function storeKey(key, info) {
+        syncKey = key;
+        syncKeyInfo = info;
+        let raw = await crypto.subtle.exportKey('raw', key);
+        lsSet('spesaflow_synckey', JSON.stringify({ salt: info.salt, iter: info.iter, key: toB64(raw) }));
+    }
+
+    async function loadKey() {
+        syncKey = null;
+        syncKeyInfo = null;
         try {
-            let d = JSON.parse(text);
+            let k = JSON.parse(lsGet('spesaflow_synckey') || 'null');
+            if (!k || !k.key || !cryptoOk()) return;
+            syncKey = await crypto.subtle.importKey('raw', fromB64(k.key), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+            syncKeyInfo = { salt: k.salt, iter: Number(k.iter) || KDF_ITER };
+        } catch (e) { syncKey = null; syncKeyInfo = null; }
+    }
+
+    function forgetKey() {
+        syncKey = null;
+        syncKeyInfo = null;
+        lsSet('spesaflow_synckey', '');
+    }
+
+    function newSalt() {
+        return toB64(crypto.getRandomValues(new Uint8Array(16)));
+    }
+
+    function isEnvelope(d) {
+        return !!(d && d.spesaflowEncrypted === 1 && d.salt && d.iv && d.data);
+    }
+
+    async function encryptPayload() {
+        let iv = crypto.getRandomValues(new Uint8Array(12));
+        let ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, syncKey, new TextEncoder().encode(payload()));
+        return JSON.stringify({ spesaflowEncrypted: 1, v: 1, kdf: 'PBKDF2-SHA256', iter: syncKeyInfo.iter, salt: syncKeyInfo.salt, iv: toB64(iv), data: toB64(ct) });
+    }
+
+    // Prova a decifrare con una chiave; null se la chiave è sbagliata
+    async function tryDecrypt(env, key) {
+        try {
+            let pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(env.iv) }, key, fromB64(env.data));
+            let d = JSON.parse(new TextDecoder().decode(pt));
             return (d && Array.isArray(d.categories) && Array.isArray(d.notes)) ? d : null;
         } catch (e) { return null; }
     }
 
+    // --- archivio online ---
+    // { kind: 'none' } | { kind: 'plain', data } (vecchio archivio in chiaro) | { kind: 'enc', env }
+    async function readRemoteRaw() {
+        let g = await gh('/gists/' + sync.gistId);
+        let f = g && g.files && g.files[SYNC_FILE];
+        if (!f) return { kind: 'none' };
+        let text = f.content;
+        if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
+        let d = null;
+        try { d = JSON.parse(text); } catch (e) { d = null; }
+        if (isEnvelope(d)) return { kind: 'enc', env: d };
+        if (d && Array.isArray(d.categories) && Array.isArray(d.notes)) return { kind: 'plain', data: d };
+        return { kind: 'none' };
+    }
+
+    async function findArchive() {
+        let list = await gh('/gists?per_page=100');
+        return Array.isArray(list) ? list.find(g => g.files && g.files[SYNC_FILE]) : null;
+    }
+
+    async function createArchive() {
+        let g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'SpesaFlow - dati cifrati', public: false, files: { [SYNC_FILE]: { content: await encryptPayload() } } }) });
+        return g.id;
+    }
+
+    // Invia i dati cifrati. Se l'archivio conteneva dati in chiaro (o è cambiata la parola d'ordine)
+    // ne crea uno nuovo ed elimina il vecchio: così su GitHub non resta nessuna versione leggibile.
     async function pushRemote() {
         let at = dataUpdatedAt;
-        await gh('/gists/' + sync.gistId, { method: 'PATCH', body: JSON.stringify({ files: { [SYNC_FILE]: { content: payload() } } }) });
+        if (sync.needsMigration || !sync.gistId) {
+            let oldId = sync.gistId;
+            sync.gistId = await createArchive();
+            sync.needsMigration = false;
+            saveSync();
+            if (oldId && oldId !== sync.gistId) {
+                try { await gh('/gists/' + oldId, { method: 'DELETE' }); }
+                catch (e) { if (e.status !== 404) showToast('⚠️ Non sono riuscito a eliminare il vecchio archivio su GitHub: eliminalo da gist.github.com', 'error'); }
+            }
+        } else {
+            await gh('/gists/' + sync.gistId, { method: 'PATCH', body: JSON.stringify({ files: { [SYNC_FILE]: { content: await encryptPayload() } } }) });
+        }
         sync.base = at;
         sync.dirty = dataUpdatedAt !== at;   // modifiche fatte durante l'invio: partono al prossimo giro
     }
@@ -1606,25 +1713,77 @@
         gcalSoon();   // porta su Google le modifiche arrivate dagli altri dispositivi
     }
 
+    function lockSync(mode, msg) {
+        lockMode = mode;
+        setSyncState('locked', msg);
+        if (!lockShown && !document.querySelector('.qty-modal-overlay')) {
+            lockShown = true;
+            setTimeout(() => showUnlockModal(), 400);
+        }
+    }
+
     // Regola: se entrambe le parti sono cambiate, vince la modifica più recente
-    async function syncNow() {
+    async function syncNow(retried) {
         if (!syncOn()) return;
         if (syncing) { syncAgain = true; return; }
         syncing = true;
         clearTimeout(pushTimer);
         setSyncState('busy');
         try {
-            let r = await readRemote();
+          if (sync.rekey && syncKey) {
+            // parola d'ordine nuova: l'archivio si ricrea con i dati di questo dispositivo
+            sync.needsMigration = true;
+            await pushRemote();
+            sync.rekey = false;
+          } else {
+            let raw = await readRemoteRaw();
+            let r = null;
+            if (raw.kind === 'enc') {
+                r = (syncKey && syncKeyInfo && raw.env.salt === syncKeyInfo.salt) ? await tryDecrypt(raw.env, syncKey) : null;
+                if (!r) {
+                    syncing = false;
+                    lockSync('enter', syncKey ? 'la parola d\'ordine è stata cambiata su un altro dispositivo' : 'inserisci la parola d\'ordine dei dati');
+                    return;
+                }
+            } else if (raw.kind === 'plain') {
+                if (!syncKey) {
+                    syncing = false;
+                    lockSync('setup', 'scegli una parola d\'ordine per cifrare i dati');
+                    return;
+                }
+                r = raw.data;
+                sync.needsMigration = true;   // archivio ancora in chiaro: va sostituito
+            } else if (!syncKey) {
+                syncing = false;
+                lockSync('setup', 'scegli una parola d\'ordine per cifrare i dati');
+                return;
+            }
+
             if (!r) await pushRemote();
             else if (sync.dirty) {
                 if ((Number(r.updatedAt) || 0) > dataUpdatedAt) applyRemote(r);
                 else await pushRemote();
             }
             else if ((Number(r.updatedAt) || 0) !== sync.base) applyRemote(r);
+            if (sync.needsMigration) await pushRemote();
+          }
             sync.lastOk = Date.now();
             saveSync();
             setSyncState('ok');
         } catch (e) {
+            if (e && e.status === 404 && !retried) {
+                // l'archivio è stato sostituito da un altro dispositivo: lo cerco
+                try {
+                    let found = await findArchive();
+                    if (found && found.id !== sync.gistId) {
+                        sync.gistId = found.id;
+                        sync.needsMigration = false;
+                        saveSync();
+                        syncing = false;
+                        return syncNow(true);
+                    }
+                } catch (e2) { /* sotto mostro l'errore */ }
+            }
             setSyncState('error', syncErrorText(e));
         }
         syncing = false;
@@ -1633,35 +1792,113 @@
 
     function disconnectSync() {
         clearTimeout(pushTimer);
-        sync = { token: '', gistId: '', base: 0, dirty: false, lastOk: 0 };
+        sync = { token: '', gistId: '', base: 0, dirty: false, lastOk: 0, needsMigration: false };
         saveSync();
+        forgetKey();
+        lockMode = '';
         setSyncState('off');
     }
 
-    // Primo collegamento: cerca l'archivio esistente, altrimenti lo crea con i dati di questo dispositivo
-    async function connectSync(token) {
-        sync = { token, gistId: '', base: 0, dirty: false, lastOk: 0 };
-        let list = await gh('/gists?per_page=100');
-        let found = Array.isArray(list) ? list.find(g => g.files && g.files[SYNC_FILE]) : null;
-        if (found) {
-            sync.gistId = found.id;
-            let r = await readRemote();
-            if (r) return r;   // esistono già dati online: decide l'utente quali tenere
-            if (!dataUpdatedAt) dataUpdatedAt = Date.now();
-            await pushRemote();
-        } else {
-            if (!dataUpdatedAt) dataUpdatedAt = Date.now();
-            let g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'SpesaFlow - dati sincronizzati', public: false, files: { [SYNC_FILE]: { content: payload() } } }) });
-            sync.gistId = g.id;
-            sync.base = dataUpdatedAt;
-        }
-        writeLocal();
-        sync.lastOk = Date.now();
-        saveSync();
-        setSyncState('ok');
-        return null;
+    // Campi per la parola d'ordine: 'enter' una sola, 'setup' con conferma
+    function passFieldsHtml(mode) {
+        return `<label class="modal-field">${mode === 'setup' ? 'Nuova parola d\'ordine (almeno 8 caratteri)' : 'Parola d\'ordine dei dati'}
+                <input type="password" class="k-pass" autocomplete="${mode === 'setup' ? 'new-password' : 'current-password'}" autocapitalize="off" spellcheck="false">
+            </label>
+            ${mode === 'setup' ? `<label class="modal-field">Ripetila
+                <input type="password" class="k-pass2" autocomplete="new-password" autocapitalize="off" spellcheck="false">
+            </label>` : ''}
+            <label class="modal-check"><input type="checkbox" class="k-show"> Mostra</label>`;
     }
 
+    function bindPassFields(overlay) {
+        let show = overlay.querySelector('.k-show');
+        if (show) show.onchange = () => overlay.querySelectorAll('.k-pass, .k-pass2').forEach(i => { i.type = show.checked ? 'text' : 'password'; });
+    }
+
+    // Legge e controlla la parola d'ordine; restituisce null (e mostra l'errore) se non va bene
+    function readPass(overlay, mode) {
+        let err = overlay.querySelector('.sync-error');
+        let p1 = overlay.querySelector('.k-pass').value;
+        if (mode === 'setup') {
+            let p2 = overlay.querySelector('.k-pass2').value;
+            if (p1.length < 8) { err.textContent = 'Usa almeno 8 caratteri: meglio una frase che ricordi facilmente'; return null; }
+            if (p1 !== p2) { err.textContent = 'Le due parole d\'ordine non coincidono'; return null; }
+        } else if (!p1) { err.textContent = 'Scrivi la parola d\'ordine'; return null; }
+        return p1;
+    }
+
+    const PASS_WARNING = `<div class="gcal-note">🔐 Usa la stessa parola d'ordine su tutti i tuoi dispositivi. Non viene inviata a nessuno: <b>se la dimentichi i dati online non si possono recuperare</b> (restano però sui tuoi dispositivi). Scrivila in un posto sicuro.</div>`;
+
+    // Sblocco o impostazione della parola d'ordine per un collegamento già attivo
+    function showUnlockModal() {
+        if (!syncOn()) return;
+        let mode = lockMode === 'setup' ? 'setup' : 'enter';
+        let overlay = openModal(`
+            <h3>${mode === 'setup' ? '🔐 Proteggi la sincronizzazione' : '🔒 Parola d\'ordine dei dati'}</h3>
+            <div class="sync-text">${mode === 'setup'
+                ? 'D\'ora in poi i dati vengono cifrati prima di partire dal telefono, così su GitHub nessuno può leggerli. Scegli una parola d\'ordine: andrà inserita una volta su ogni dispositivo.'
+                : 'I dati online sono cifrati. Inserisci la parola d\'ordine che hai scelto per sbloccare la sincronizzazione su questo dispositivo.'}</div>
+            ${passFieldsHtml(mode)}
+            ${mode === 'setup' ? PASS_WARNING : ''}
+            <div class="sync-error" role="alert"></div>
+            <div class="modal-actions">
+                <button class="btn-cancel k-later" type="button">Più tardi</button>
+                <button class="btn-confirm k-ok" type="button">${mode === 'setup' ? '🔐 Cifra e sincronizza' : '🔓 Sblocca'}</button>
+            </div>
+            ${mode === 'enter' ? '<div class="sync-text"><a href="#" class="k-forgot">Non ricordo la parola d\'ordine</a></div>' : ''}`);
+        bindPassFields(overlay);
+        let ok = overlay.querySelector('.k-ok');
+        let err = overlay.querySelector('.sync-error');
+        overlay.querySelector('.k-later').onclick = () => overlay.remove();
+        let forgot = overlay.querySelector('.k-forgot');
+        if (forgot) forgot.onclick = (e) => {
+            e.preventDefault();
+            if (!confirm('Ricreare l\'archivio online con i dati di QUESTO dispositivo e una nuova parola d\'ordine?\nI dati online attuali verranno eliminati; gli altri dispositivi dovranno inserire la nuova parola d\'ordine.')) return;
+            overlay.remove();
+            lockMode = 'setup';
+            sync.needsMigration = true;   // nuovo archivio, il vecchio viene eliminato
+            sync.rekey = true;
+            sync.dirty = true;
+            saveSync();
+            showUnlockModal();
+        };
+        ok.onclick = async () => {
+            let pass = readPass(overlay, mode);
+            if (pass === null) return;
+            ok.disabled = true;
+            ok.textContent = 'Attendi…';
+            err.textContent = '';
+            try {
+                if (mode === 'setup') {
+                    let info = { salt: newSalt(), iter: KDF_ITER };
+                    await storeKey(await deriveKey(pass, info.salt, info.iter), info);
+                } else {
+                    let raw = await readRemoteRaw();
+                    if (raw.kind !== 'enc') { lockMode = 'setup'; overlay.remove(); showUnlockModal(); return; }
+                    let info = { salt: raw.env.salt, iter: Number(raw.env.iter) || KDF_ITER };
+                    let key = await deriveKey(pass, info.salt, info.iter);
+                    if (!(await tryDecrypt(raw.env, key))) {
+                        err.textContent = 'Parola d\'ordine sbagliata';
+                        ok.disabled = false;
+                        ok.textContent = '🔓 Sblocca';
+                        return;
+                    }
+                    await storeKey(key, info);
+                }
+                lockMode = '';
+                overlay.remove();
+                await syncNow();
+                if (syncState === 'ok') showToast(mode === 'setup' ? '🔐 Dati cifrati e sincronizzati' : '🔓 Sincronizzazione sbloccata', 'success');
+            } catch (e) {
+                err.textContent = syncErrorText(e);
+                ok.disabled = false;
+                ok.textContent = mode === 'setup' ? '🔐 Cifra e sincronizza' : '🔓 Sblocca';
+            }
+        };
+        overlay.querySelector('.k-pass').focus();
+    }
+
+    // Dopo il primo collegamento, se online ci sono già dati: quali tenere?
     function showSyncChoice(remote) {
         let overlay = openModal(`
             <h3>☁️ Dati già presenti online</h3>
@@ -1672,41 +1909,83 @@
             <div class="sync-text">I dati online (e degli altri dispositivi) vengono sostituiti.</div>
             <div class="modal-actions"><button class="btn-cancel c-cancel" type="button">Annulla</button></div>`);
         overlay.onclick = null;   // qui bisogna scegliere
-        let finish = (msg) => {
-            sync.lastOk = Date.now();
-            saveSync();
-            setSyncState('ok');
-            overlay.remove();
-            showToast(msg, 'success');
-        };
-        overlay.querySelector('.c-remote').onclick = () => { applyRemote(remote); finish('✅ Dati online caricati'); };
-        overlay.querySelector('.c-local').onclick = async () => {
+        let finish = async (useLocal) => {
             try {
-                dataUpdatedAt = Date.now();
-                writeLocal();
-                await pushRemote();
-                finish('✅ Dati di questo dispositivo caricati online');
+                if (useLocal) { dataUpdatedAt = Date.now(); writeLocal(); }
+                else applyRemote(remote);
+                if (useLocal || sync.needsMigration) await pushRemote();
+                sync.lastOk = Date.now();
+                saveSync();
+                setSyncState('ok');
+                overlay.remove();
+                showToast(useLocal ? '✅ Dati di questo dispositivo caricati online' : '✅ Dati online caricati', 'success');
             } catch (e) {
                 disconnectSync();
                 overlay.remove();
                 showToast('❌ ' + syncErrorText(e), 'error');
             }
         };
+        overlay.querySelector('.c-remote').onclick = () => finish(false);
+        overlay.querySelector('.c-local').onclick = () => finish(true);
         overlay.querySelector('.c-cancel').onclick = () => { disconnectSync(); overlay.remove(); };
     }
 
     function showSyncModal() {
         if (syncOn()) {
+            if (syncState === 'locked') { showUnlockModal(); return; }
             let overlay = openModal(`
                 <h3>☁️ Sincronizzazione</h3>
                 <div class="sync-status" id="syncStatusLine">${esc(syncStatusText())}</div>
-                <div class="sync-text">Le modifiche vengono inviate da sole dopo un paio di secondi e scaricate quando apri l'app. Per collegare un altro dispositivo, apri lì l'app e inserisci la stessa chiave.</div>
+                <div class="sync-text">Le modifiche vengono cifrate e inviate da sole dopo un paio di secondi, e scaricate quando apri l'app. Per collegare un altro dispositivo, apri lì l'app e inserisci la stessa chiave di GitHub e la stessa parola d'ordine.</div>
                 <div class="modal-actions">
                     <button class="btn-confirm s-now" type="button">🔄 Sincronizza ora</button>
-                    <button class="btn-delete s-off" type="button">Scollega</button>
+                    <button class="btn-cancel s-pass" type="button">🔑 Cambia parola d'ordine</button>
                 </div>
-                <div class="modal-actions"><button class="btn-cancel s-close" type="button">Chiudi</button></div>`);
-            overlay.querySelector('.s-now').onclick = syncNow;
+                <div class="modal-actions">
+                    <button class="btn-delete s-off" type="button">Scollega</button>
+                    <button class="btn-cancel s-close" type="button">Chiudi</button>
+                </div>`);
+            overlay.querySelector('.s-now').onclick = () => syncNow();
+            overlay.querySelector('.s-pass').onclick = () => {
+                overlay.remove();
+                let o = openModal(`
+                    <h3>🔑 Cambia parola d'ordine</h3>
+                    <div class="sync-text">L'archivio online viene ricreato con la nuova parola d'ordine e quello vecchio eliminato. Sugli altri dispositivi ti verrà chiesta quella nuova.</div>
+                    ${passFieldsHtml('setup')}
+                    ${PASS_WARNING}
+                    <div class="sync-error" role="alert"></div>
+                    <div class="modal-actions">
+                        <button class="btn-cancel k-later" type="button">Annulla</button>
+                        <button class="btn-confirm k-ok" type="button">🔐 Cambia</button>
+                    </div>`);
+                bindPassFields(o);
+                o.querySelector('.k-later').onclick = () => o.remove();
+                o.querySelector('.k-ok').onclick = async () => {
+                    let pass = readPass(o, 'setup');
+                    if (pass === null) return;
+                    let b = o.querySelector('.k-ok');
+                    b.disabled = true;
+                    b.textContent = 'Attendi…';
+                    try {
+                        await syncNow();   // prima prende le ultime modifiche con la parola d'ordine attuale
+                        if (syncState !== 'ok') throw new Error('sync');
+                        let info = { salt: newSalt(), iter: KDF_ITER };
+                        await storeKey(await deriveKey(pass, info.salt, info.iter), info);
+                        sync.needsMigration = true;
+                        sync.rekey = true;
+                        sync.dirty = true;
+                        saveSync();
+                        o.remove();
+                        await syncNow();
+                        if (syncState === 'ok') showToast('🔑 Parola d\'ordine cambiata', 'success');
+                    } catch (e) {
+                        o.querySelector('.sync-error').textContent = e && e.message === 'sync' ? 'Sincronizzazione non riuscita: riprova quando sei online' : syncErrorText(e);
+                        b.disabled = false;
+                        b.textContent = '🔐 Cambia';
+                    }
+                };
+                o.querySelector('.k-pass').focus();
+            };
             overlay.querySelector('.s-off').onclick = () => {
                 if (!confirm('Scollegare questo dispositivo? I dati restano sia qui sia online, ma non verranno più sincronizzati.')) return;
                 disconnectSync();
@@ -1715,9 +1994,11 @@
             overlay.querySelector('.s-close').onclick = () => overlay.remove();
             return;
         }
+
+        // Primo collegamento: chiave di GitHub, poi la parola d'ordine
         let overlay = openModal(`
             <h3>☁️ Sincronizzazione</h3>
-            <div class="sync-text">I dati vengono salvati in un archivio privato del tuo account GitHub, così li ritrovi su tutti i dispositivi. Serve una chiave di accesso, da creare una volta sola:</div>
+            <div class="sync-text">I dati vengono salvati nel tuo account GitHub, cifrati con una parola d'ordine che conosci solo tu, così li ritrovi su tutti i dispositivi. Serve una chiave di accesso, da creare una volta sola:</div>
             <ol class="sync-steps">
                 <li><a href="https://github.com/settings/tokens/new?scopes=gist&amp;description=SpesaFlow" target="_blank" rel="noopener">Apri la pagina di GitHub per creare la chiave</a></li>
                 <li>Scegli la scadenza, premi "Generate token" e copia la chiave</li>
@@ -1729,7 +2010,7 @@
             <div class="sync-error" role="alert"></div>
             <div class="modal-actions">
                 <button class="btn-cancel s-close" type="button">Annulla</button>
-                <button class="btn-confirm s-connect" type="button">Collega</button>
+                <button class="btn-confirm s-connect" type="button">Avanti</button>
             </div>`);
         let input = overlay.querySelector('.s-token');
         let err = overlay.querySelector('.sync-error');
@@ -1738,22 +2019,89 @@
         btn.onclick = async () => {
             let token = input.value.trim();
             if (!token) { err.textContent = 'Incolla la chiave creata su GitHub'; return; }
+            if (!cryptoOk()) { err.textContent = syncErrorText({ code: 'crypto' }); return; }
             btn.disabled = true;
-            btn.textContent = 'Collegamento…';
+            btn.textContent = 'Controllo…';
             err.textContent = '';
             try {
-                let remote = await connectSync(token);
+                sync = { token, gistId: '', base: 0, dirty: false, lastOk: 0, needsMigration: false };
+                let found = await findArchive();
+                let raw = { kind: 'none' };
+                if (found) { sync.gistId = found.id; raw = await readRemoteRaw(); }
                 overlay.remove();
-                if (remote) showSyncChoice(remote);
-                else showToast('✅ Sincronizzazione attiva', 'success');
+                showConnectPass(raw);
             } catch (e) {
                 disconnectSync();
-                err.textContent = syncErrorText(e) + (e && e.status === 404 ? '' : '. Controlla la chiave e riprova.');
+                err.textContent = syncErrorText(e) + '. Controlla la chiave e riprova.';
                 btn.disabled = false;
-                btn.textContent = 'Collega';
+                btn.textContent = 'Avanti';
             }
         };
         input.focus();
+    }
+
+    // Secondo passo del collegamento: parola d'ordine esistente (archivio cifrato) o nuova
+    function showConnectPass(raw) {
+        let mode = raw.kind === 'enc' ? 'enter' : 'setup';
+        let overlay = openModal(`
+            <h3>${mode === 'enter' ? '🔒 Parola d\'ordine dei dati' : '🔐 Scegli la parola d\'ordine'}</h3>
+            <div class="sync-text">${mode === 'enter'
+                ? 'Nel tuo account c\'è già un archivio cifrato di SpesaFlow. Inserisci la parola d\'ordine che hai scelto sull\'altro dispositivo.'
+                : raw.kind === 'plain'
+                    ? 'Nel tuo account c\'è un archivio di SpesaFlow ancora in chiaro. Scegli una parola d\'ordine: verrà sostituito da uno cifrato e quello vecchio eliminato.'
+                    : 'Scegli la parola d\'ordine con cui cifrare i dati prima che partano dal telefono.'}</div>
+            ${passFieldsHtml(mode)}
+            ${mode === 'setup' ? PASS_WARNING : ''}
+            <div class="sync-error" role="alert"></div>
+            <div class="modal-actions">
+                <button class="btn-cancel k-later" type="button">Annulla</button>
+                <button class="btn-confirm k-ok" type="button">${mode === 'enter' ? '🔓 Collega' : '🔐 Collega'}</button>
+            </div>`);
+        overlay.onclick = null;
+        bindPassFields(overlay);
+        let ok = overlay.querySelector('.k-ok');
+        let err = overlay.querySelector('.sync-error');
+        overlay.querySelector('.k-later').onclick = () => { disconnectSync(); overlay.remove(); };
+        ok.onclick = async () => {
+            let pass = readPass(overlay, mode);
+            if (pass === null) return;
+            ok.disabled = true;
+            ok.textContent = 'Attendi…';
+            err.textContent = '';
+            try {
+                let remote = null;
+                if (mode === 'enter') {
+                    let info = { salt: raw.env.salt, iter: Number(raw.env.iter) || KDF_ITER };
+                    let key = await deriveKey(pass, info.salt, info.iter);
+                    remote = await tryDecrypt(raw.env, key);
+                    if (!remote) {
+                        err.textContent = 'Parola d\'ordine sbagliata';
+                        ok.disabled = false;
+                        ok.textContent = '🔓 Collega';
+                        return;
+                    }
+                    await storeKey(key, info);
+                } else {
+                    let info = { salt: newSalt(), iter: KDF_ITER };
+                    await storeKey(await deriveKey(pass, info.salt, info.iter), info);
+                    if (raw.kind === 'plain') { remote = raw.data; sync.needsMigration = true; }
+                }
+                overlay.remove();
+                if (remote) { saveSync(); showSyncChoice(remote); return; }
+                if (!dataUpdatedAt) dataUpdatedAt = Date.now();
+                writeLocal();
+                await pushRemote();   // crea l'archivio cifrato
+                sync.lastOk = Date.now();
+                saveSync();
+                setSyncState('ok');
+                showToast('🔐 Sincronizzazione attiva e cifrata', 'success');
+            } catch (e) {
+                disconnectSync();
+                overlay.remove();
+                showToast('❌ ' + syncErrorText(e), 'error');
+            }
+        };
+        overlay.querySelector('.k-pass').focus();
     }
     document.getElementById('syncBtn').onclick = showSyncModal;
 
@@ -2524,9 +2872,9 @@
         renderTodos();
         loadSync();
         setSyncState(syncOn() ? 'ok' : 'off');
-        syncNow();
+        loadKey().then(() => syncNow());
         setInterval(() => { if (!document.hidden) syncNow(); }, 60000);
-        window.addEventListener('online', syncNow);
+        window.addEventListener('online', () => syncNow());
         setTab(lsGet('spesaflow_tab'));
         renderBackupBanner();
         renderNotifyBtn();
