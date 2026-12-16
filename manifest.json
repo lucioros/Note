@@ -1,7 +1,7 @@
 {
   "id": "/Note/",
-  "name": "SpesaFlow",
-  "short_name": "SpesaFlow",
+  "name": "Attività, spesa e visite",
+  "short_name": "Attività",
   "description": "Lista della spesa, calendario e visite",
   "lang": "it",
   "start_url": "./",

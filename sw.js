@@ -1,4 +1,4 @@
-// SpesaFlow: permette di aprire l'app anche senza connessione.
+// Attività, spesa e visite: permette di aprire l'app anche senza connessione.
 // Con la rete prende sempre la versione più recente da GitHub; senza rete usa l'ultima salvata.
 // Non tocca mai le richieste verso GitHub API, Google o Maps: passano direttamente.
 const CACHE = 'spesaflow-v1';
